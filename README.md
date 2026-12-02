@@ -56,3 +56,7 @@ Then remove the `clawdbar-hook.sh` entries from `~/.claude/settings.json`.
 ## Credits
 
 Inspired by [Claude Buddy](https://github.com/SyedAliAsghar-512/claude-buddy) by Syed Ali Asghar, built on [Touchbar Claude](https://github.com/nokzon/touchbar-claude) by Janelle Tan. ClawdBar is a separate, from-scratch implementation.
+
+## License
+
+[MIT](LICENSE) © abyssace
