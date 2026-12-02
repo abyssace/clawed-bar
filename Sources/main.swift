@@ -1,13 +1,15 @@
-// ClawdBar — a tiny pixel Claude that lives in your menu bar and reacts to Claude Code.
-// Inspired by Claude Buddy (github.com/SyedAliAsghar-512/claude-buddy).
+// ClawdBar — a little Claude that lives in your menu bar and reacts to Claude Code.
+// Mascot and animations: Claude Buddy / Touchbar Claude (MIT, Janelle Tan) — see Mascot.swift.
 import AppKit
 import Carbon.HIToolbox
 import UserNotifications
 
 // MARK: - State model
 
-enum Mood: String, CaseIterable {
-    case sleeping, idle, thinking, reading, writing, running, browsing, delegating, waiting, done, party
+/// What ClawdBar shows. Each maps onto a scene of the ported Claude Buddy mascot (Mascot.swift).
+enum Status: String, CaseIterable {
+    case sleeping, idle, thinking, reading, searching, writing, running, browsing, delegating, building,
+         coffee, waiting, done, commit, push, tests
 
     var label: String {
         switch self {
@@ -15,24 +17,68 @@ enum Mood: String, CaseIterable {
         case .idle: return "Ready"
         case .thinking: return "Thinking"
         case .reading: return "Reading"
+        case .searching: return "Searching"
         case .writing: return "Writing"
         case .running: return "Running"
         case .browsing: return "Browsing"
         case .delegating: return "Delegating"
+        case .building: return "Building"
+        case .coffee: return "Coffee break"
         case .waiting: return "Needs you!"
         case .done: return "Done ✓"
-        case .party: return "Shipped! 🎉"
+        case .commit: return "Committed! 🎉"
+        case .push: return "Pushed! 🚀"
+        case .tests: return "Tests pass! ✅"
         }
     }
 
-    static func from(tool: String) -> Mood {
-        switch tool {
-        case "Read", "Grep", "Glob", "LS", "NotebookRead": return .reading
-        case "Edit", "Write", "MultiEdit", "NotebookEdit": return .writing
-        case "Bash", "BashOutput", "KillShell", "Monitor": return .running
-        case "WebFetch", "WebSearch": return .browsing
-        case "Task", "Agent", "Workflow", "SendMessage": return .delegating
-        default: return tool.hasPrefix("mcp__") ? .browsing : .running
+    var isWorking: Bool {
+        [.thinking, .reading, .searching, .writing, .running, .browsing, .delegating, .building, .coffee].contains(self)
+    }
+    var isCelebration: Bool { [.done, .commit, .push, .tests].contains(self) }
+    /// Scenes with a prop beside the mascot need a wider menu bar slot.
+    var width: CGFloat {
+        [.writing, .running, .browsing, .delegating, .searching, .building].contains(self) ? 56 : 34
+    }
+
+    static func from(tool: String) -> Status {
+        switch Activity.from(tool: tool == "-" ? "" : tool) {
+        case .read: return .reading
+        case .search: return .searching
+        case .write: return .writing
+        case .command: return .running
+        case .web: return .browsing
+        case .agent: return .delegating
+        case .think: return .thinking
+        case .build: return .building
+        }
+    }
+
+    /// The mascot scene for this status. `t` = seconds in this status, `workSecs` = length of the turn.
+    func scene(t: Double, workSecs: Double) -> Scene {
+        func work(_ a: Activity, _ w: Double = workSecs, _ tt: Double = t) -> Scene {
+            Scene(mood: .working, t: tt, title: "", subtitle: "", activity: a, workSecs: w)
+        }
+        func done(_ c: Celebration) -> Scene {
+            Scene(mood: .done, t: t, title: "", subtitle: "", celebration: c)
+        }
+        switch self {
+        case .sleeping: return Scene(mood: .idle, t: t, title: "", subtitle: "", night: true)
+        case .idle: return Scene(mood: .idle, t: t, title: "", subtitle: "")
+        case .waiting: return Scene(mood: .waiting, t: t, title: "", subtitle: "")
+        case .thinking: return work(.think)
+        case .reading: return work(.read)
+        case .searching: return work(.search)
+        case .writing: return work(.write)
+        case .running: return work(.command)
+        case .browsing: return work(.web)
+        case .delegating: return work(.agent)
+        case .building: return work(.build)
+        case .coffee: return work(.build, 11 * 60, 17.6 + fmod(t, 4.3))   // loop the sip of the coffee break
+        case .done: return done(.normal)
+        case .commit: return done(.commit)
+        case .push: return done(.push)
+        case .tests: return done(.tests)
         }
     }
 }
@@ -64,9 +110,9 @@ struct Session {
         }
     }
 
-    var mood: Mood {
+    var mood: Status {
         switch state {
-        case "working": return Mood.from(tool: tool)
+        case "working": return Status.from(tool: tool)
         case "thinking": return .thinking
         case "waiting": return .waiting
         case "done": return .done
@@ -133,136 +179,28 @@ func loadSessions() -> [Session] {
     return out.sorted { ($0.priority, $0.since) > ($1.priority, $1.since) }
 }
 
-// MARK: - Pixel mascot
+// MARK: - Mascot frames (renderer ported from Claude Buddy, see Mascot.swift)
 
-let orange = NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1)   // Claude coral
-let dark = NSColor(srgbRed: 0.12, green: 0.10, blue: 0.09, alpha: 1)
-let red = NSColor.systemRed
-let gold = NSColor.systemYellow
-let blue = NSColor.systemTeal
-
-/// Draws one frame on an 18x12 pixel grid (y grows upward).
-struct Sprite {
-    static let cols = 18, rows = 12
-    static let px: CGFloat = 1.5
-
-    var pixels: [(Int, Int, NSColor)] = []
-    mutating func p(_ x: Int, _ y: Int, _ c: NSColor) { pixels.append((x, y, c)) }
-    mutating func rect(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ c: NSColor) {
-        for i in x..<(x + w) { for j in y..<(y + h) { p(i, j, c) } }
+func frame(for status: Status, t: Double, workSecs: Double) -> NSImage {
+    let scene = status.scene(t: t, workSecs: workSecs)
+    let img = NSImage(size: NSSize(width: status.width, height: 22), flipped: true) { rect in
+        guard let c = NSGraphicsContext.current?.cgContext else { return false }
+        Renderer.draw(c, bounds: rect, scene: scene, compact: false, props: true)
+        return true
     }
-
-    func image() -> NSImage {
-        let size = NSSize(width: CGFloat(Sprite.cols) * Sprite.px, height: CGFloat(Sprite.rows) * Sprite.px)
-        let img = NSImage(size: size, flipped: false) { _ in
-            for (x, y, c) in pixels where x >= 0 && x < Sprite.cols && y >= 0 && y < Sprite.rows {
-                c.setFill()
-                NSRect(x: CGFloat(x) * Sprite.px, y: CGFloat(y) * Sprite.px,
-                       width: Sprite.px, height: Sprite.px).fill()
-            }
-            return true
-        }
-        img.isTemplate = false
-        return img
-    }
-}
-
-enum Eyes { case open, closed, happy, wide, left, right, up }
-
-func drawClawd(_ s: inout Sprite, dy: Int = 0, eyes: Eyes = .open,
-               leftArm: Int = 0, rightArm: Int = 0, legPhase: Int = -1) {
-    let bx = 4, by = 2 + dy   // body origin (10 wide x 6 tall)
-    // legs (4 stubby legs)
-    let legXs = [bx + 1, bx + 3, bx + 6, bx + 8]
-    for (i, lx) in legXs.enumerated() {
-        let lifted = legPhase >= 0 && (i % 2 == legPhase % 2)
-        s.rect(lx, by - 2 + (lifted ? 1 : 0), 1, lifted ? 1 : 2, orange)
-    }
-    // body
-    s.rect(bx, by, 10, 6, orange)
-    // arms / claws (stick out from the sides, can move up/down)
-    s.rect(bx - 2, by + 2 + leftArm, 2, 2, orange)
-    s.rect(bx + 10, by + 2 + rightArm, 2, 2, orange)
-    // eyes
-    let ey = by + 3
-    let l = bx + 2, r = bx + 7
-    switch eyes {
-    case .open:   s.rect(l, ey, 1, 2, dark); s.rect(r, ey, 1, 2, dark)
-    case .closed: s.rect(l, ey, 2, 1, dark); s.rect(r - 1, ey, 2, 1, dark)
-    case .happy:  s.p(l, ey + 1, dark); s.p(l + 1, ey + 2, dark); s.p(l + 2, ey + 1, dark)
-                  s.p(r - 1, ey + 1, dark); s.p(r, ey + 2, dark); s.p(r + 1, ey + 1, dark)
-    case .wide:   s.rect(l, ey, 2, 2, dark); s.rect(r - 1, ey, 2, 2, dark)
-    case .left:   s.rect(l - 1, ey, 1, 2, dark); s.rect(r - 1, ey, 1, 2, dark)
-    case .right:  s.rect(l + 1, ey, 1, 2, dark); s.rect(r + 1, ey, 1, 2, dark)
-    case .up:     s.rect(l, ey + 1, 1, 2, dark); s.rect(r, ey + 1, 1, 2, dark)
-    }
-}
-
-func frame(for mood: Mood, tick: Int) -> NSImage {
-    var s = Sprite()
-    switch mood {
-    case .sleeping:
-        let breathe = (tick / 8) % 2
-        drawClawd(&s, dy: 0, eyes: .closed, leftArm: -1, rightArm: -1)
-        if breathe == 1 { s.rect(5, 8, 8, 1, .clear) }
-        let z = (tick / 4) % 4
-        s.p(14 + z / 2, 8 + z, blue.withAlphaComponent(1 - CGFloat(z) * 0.2))
-    case .idle:
-        let blink = tick % 30 == 0 || tick % 30 == 1
-        let sway = (tick / 10) % 2
-        drawClawd(&s, eyes: blink ? .closed : .open, leftArm: sway, rightArm: 1 - sway)
-    case .thinking:
-        let look: Eyes = ((tick / 6) % 3 == 0) ? .left : ((tick / 6) % 3 == 1 ? .up : .right)
-        drawClawd(&s, eyes: look, leftArm: 0, rightArm: 2)   // claw on chin
-        let dots = (tick / 3) % 4
-        for i in 0..<dots { s.p(13 + i * 2, 10, gold) }
-    case .reading:
-        let scan: Eyes = (tick / 3) % 2 == 0 ? .left : .right
-        drawClawd(&s, eyes: scan, leftArm: 1, rightArm: 1)
-        s.rect(6, 0, 6, 2, .white)                          // a little page
-    case .writing:
-        let t = tick % 4
-        drawClawd(&s, dy: t == 1 ? 1 : 0, eyes: .open,
-                  leftArm: t < 2 ? -1 : 0, rightArm: t < 2 ? 0 : -1)
-        s.rect(0, 0, 18, 1, NSColor.gray)                   // keyboard
-        s.p(2 + (tick * 3) % 14, 0, .white)
-    case .running:
-        let t = tick % 2
-        drawClawd(&s, dy: t, eyes: .right, leftArm: t, rightArm: 1 - t, legPhase: t)
-        s.p(1, 3 + (tick % 3), .gray); s.p(0, 5 - (tick % 3), .gray)   // speed lines
-    case .browsing:
-        drawClawd(&s, eyes: .up, leftArm: 2, rightArm: 0)
-        let a = tick % 8                                    // orbiting "globe"
-        let ox = [14, 15, 16, 16, 16, 15, 14, 14][a], oy = [10, 11, 10, 9, 8, 7, 8, 9][a]
-        s.p(ox, oy, blue)
-    case .delegating:
-        drawClawd(&s, eyes: .right, leftArm: 0, rightArm: 1)
-        let hop = (tick / 2) % 2                            // a mini helper
-        s.rect(15, 2 + hop, 3, 2, orange); s.p(15, 1 + hop, orange); s.p(17, 1 + hop, orange)
-        s.p(16, 3 + hop, dark)
-    case .waiting:
-        let hop = [0, 1, 2, 1][tick % 4]
-        drawClawd(&s, dy: hop, eyes: .wide, leftArm: 2, rightArm: 2)
-        if (tick / 2) % 2 == 0 { s.rect(16, 6, 1, 4, red); s.p(16, 4, red) }   // "!"
-    case .done:
-        let hop = [0, 2, 3, 2, 0, 0, 0, 0][tick % 8]
-        drawClawd(&s, dy: hop, eyes: .happy, leftArm: 2, rightArm: 2)
-        if hop > 1 { s.p(1, 10, gold); s.p(16, 11, gold) }
-    case .party:
-        let hop = [0, 2, 3, 2][tick % 4]
-        drawClawd(&s, dy: hop, eyes: .happy, leftArm: 2, rightArm: 2, legPhase: tick % 2)
-        let colors: [NSColor] = [gold, red, blue, .systemGreen, .systemPink]
-        for i in 0..<5 { s.p((tick * 3 + i * 4) % 18, 11 - ((tick + i * 2) % 4), colors[i]) }
-    }
-    return s.image()
+    img.isTemplate = false
+    return img
 }
 
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    var tick = 0
-    var mood: Mood = .sleeping
+    var mood: Status = .sleeping
+    var shown: Status = .sleeping
+    var shownSince = Date()          // when the displayed status last changed (drives the animation clock)
+    var turnStart: Date?             // when Claude started working on the current prompt (coffee, tiredness)
+    var celebration: Status = .done  // which celebration the last event asked for
     var sessions: [Session] = []
     var requests: [PermissionAsk] = []
     var hotKeys: [EventHotKeyRef?] = []
@@ -271,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         get { UserDefaults.standard.object(forKey: "notify") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "notify") }
     }
-    var preview: Mood?
+    var preview: Status?
     var previewUntil = Date.distantPast
     var partyUntil = Date.distantPast
     var lastEventStamp = ""
@@ -290,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         refresh()
         registerHotKeys()
         setUpNotifications()
-        Timer.scheduledTimer(withTimeInterval: 0.125, repeats: true) { [weak self] _ in self?.animate() }
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.animate() }
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
@@ -301,20 +239,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         // git push / commit celebration
         if let ev = try? String(contentsOf: eventFile, encoding: .utf8), ev != lastEventStamp {
-            lastEventStamp = ev; partyUntil = now.addingTimeInterval(4)
+            lastEventStamp = ev
+            celebration = Status(rawValue: String(ev.split(separator: " ").first ?? "")) ?? .done
+            partyUntil = now.addingTimeInterval(7)
         }
 
         // Bounce through "done" for a few seconds, then settle on idle.
         if let top = sessions.first {
             var m = top.mood
-            if m == .done && now.timeIntervalSince(top.since) > 6 { m = .idle }
-            if m == .idle && now.timeIntervalSince(top.since) > 15 * 60 { m = .sleeping }
+            if m == .done && now.timeIntervalSince(top.since) > 7 { m = .idle }
+            let hour = Calendar.current.component(.hour, from: now)
+            if m == .idle && (now.timeIntervalSince(top.since) > 15 * 60 || hour >= 23 || hour < 6) { m = .sleeping }
             mood = m
         } else {
             mood = .sleeping
         }
         if !requests.isEmpty { mood = .waiting }
-        if now < partyUntil && mood != .waiting { mood = .party }
+        if now < partyUntil && mood != .waiting { mood = celebration }
+        if mood.isWorking { if turnStart == nil { turnStart = now } }
+        else if mood != .waiting { turnStart = nil }
 
         // Attention: flash the button when a session newly needs you.
         announceNeeds()
@@ -322,21 +265,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func animate() {
-        tick += 1
-        let shown = (preview != nil && Date() < previewUntil) ? preview! : mood
-        if Date() >= previewUntil { preview = nil }
+        let now = Date()
+        if now >= previewUntil { preview = nil }
+        let next = preview ?? mood
+        if next != shown { shown = next; shownSince = now }
         guard let button = item.button else { return }
-        button.image = frame(for: shown, tick: tick)
+        let work = turnStart.map { now.timeIntervalSince($0) } ?? 0
+        button.image = frame(for: shown, t: now.timeIntervalSince(shownSince), workSecs: work)
         button.title = showText ? " " + statusText(for: shown) : ""
     }
 
-    func statusText(for m: Mood) -> String {
+    func statusText(for m: Status) -> String {
         if preview == nil, let ask = requests.first { return "Allow \(shortTool(ask.tool))? ⌃⌥Y/N" }
         guard preview == nil, let top = sessions.first, m != .sleeping else { return m.label }
         let secs = Int(Date().timeIntervalSince(top.since))
         let elapsed = secs < 60 ? "\(secs)s" : "\(secs / 60)m"
         switch m {
-        case .reading, .writing, .running, .browsing, .delegating:
+        case .reading, .searching, .writing, .running, .browsing, .delegating, .building:
             return "\(shortTool(top.tool)) \(elapsed)"
         case .thinking: return "Thinking \(elapsed)"
         default: return m.label
@@ -403,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         let previewItem = NSMenuItem(title: "Preview animation", action: nil, keyEquivalent: "")
         let sub = NSMenu()
-        for m in Mood.allCases {
+        for m in Status.allCases {
             let i = NSMenuItem(title: m.label, action: #selector(previewMood(_:)), keyEquivalent: "")
             i.target = self; i.representedObject = m.rawValue
             sub.addItem(i)
@@ -575,8 +520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc func toggleText() { showText.toggle() }
 
     @objc func previewMood(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let m = Mood(rawValue: raw) else { return }
-        preview = m; previewUntil = Date().addingTimeInterval(5)
+        guard let raw = sender.representedObject as? String, let m = Status(rawValue: raw) else { return }
+        preview = m; previewUntil = Date().addingTimeInterval(m.isCelebration ? 8 : 6)
     }
 
     @objc func clearSessions() {

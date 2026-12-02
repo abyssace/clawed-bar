@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 APP=build/ClawdBar.app
 rm -rf build && mkdir -p "$APP/Contents/MacOS"
-swiftc -O -o "$APP/Contents/MacOS/ClawdBar" Sources/main.swift -framework AppKit
+swiftc -O -o "$APP/Contents/MacOS/ClawdBar" Sources/*.swift -framework AppKit
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

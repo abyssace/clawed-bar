@@ -49,9 +49,15 @@ fi
 # Any other event means the request (if any) is over.
 rm -f "$rq/$sid.req" 2>/dev/null
 # Bash milestones -> celebrate
-if [ "$tool" = "Bash" ] && [ "$state" = "thinking" ]; then
+if [ "$tool" = "Bash" ] && [ "$(field hook_event_name)" = "PostToolUse" ]; then   # PostToolUse = it succeeded
   case "$(field tool_input.command)" in
-    *"git push"*|*"git commit"*) printf 'party %s\n' "$(date +%s)" > "$HOME/.claude/clawdbar/event" ;;
+    *"git push"*) kind=push ;;
+    *"git commit"*) kind=commit ;;
+    *"npm test"*|*"npm run test"*|*"pnpm test"*|*"yarn test"*|*"bun test"*|*pytest*|*"go test"*|*"cargo test"*|*"swift test"*|*vitest*|*jest*|*rspec*|*"dotnet test"*) kind=tests ;;
+    *) kind="" ;;
+  esac
+  case "$kind" in
+    ?*) printf '%s %s\n' "$kind" "$(date +%s)" > "$HOME/.claude/clawdbar/event" ;;
   esac
 fi
 printf '%s %s %s %s %s\n' "$state" "$(date +%s)" "${tool:--}" "${proj:--}" "$host" > "$f.tmp" && mv "$f.tmp" "$f"
