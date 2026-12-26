@@ -43,7 +43,8 @@ Claude Code [hooks](https://code.claude.com/docs/en/hooks) call `hooks/clawdbar-
 
 | File | Purpose |
 |---|---|
-| `Sources/main.swift` | The menu bar app (pixel art in `drawClawd` / `frame(for:)`) |
+| `Sources/main.swift` | The menu bar app |
+| `Sources/MascotView.swift` | Shows the mascot inside the menu bar button |
 | `hooks/clawdbar-hook.sh` | Hook script that records session state and relays permission answers |
 | `install-hooks.py` | Adds the hooks to `~/.claude/settings.json` (idempotent) |
 | `build.sh` / `install.sh` | Build the app / full install |

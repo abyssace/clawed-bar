@@ -40,6 +40,14 @@ enum Status: String, CaseIterable {
     var width: CGFloat {
         [.writing, .running, .browsing, .delegating, .searching, .building].contains(self) ? 56 : 34
     }
+    /// Frames per second. Scenes that barely move look the same with fewer.
+    var fps: Double {
+        switch self {
+        case .sleeping: return 4
+        case .thinking, .reading, .coffee: return 10
+        default: return 20
+        }
+    }
 
     static func from(tool: String) -> Status {
         switch Activity.from(tool: tool == "-" ? "" : tool) {
@@ -179,23 +187,14 @@ func loadSessions() -> [Session] {
     return out.sorted { ($0.priority, $0.since) > ($1.priority, $1.since) }
 }
 
-// MARK: - Mascot frames (renderer ported from Claude Buddy, see Mascot.swift)
-
-func frame(for status: Status, t: Double, workSecs: Double) -> NSImage {
-    let scene = status.scene(t: t, workSecs: workSecs)
-    let img = NSImage(size: NSSize(width: status.width, height: 22), flipped: true) { rect in
-        guard let c = NSGraphicsContext.current?.cgContext else { return false }
-        Renderer.draw(c, bounds: rect, scene: scene, compact: false, props: true)
-        return true
-    }
-    img.isTemplate = false
-    return img
-}
-
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let mascot = MascotView()
+    var mascotWidth: CGFloat = 0     // room kept for it in the button
+    var frameTimer: Timer?           // nil while the display is off
+    var lastCopy = Date.distantPast  // last refresh of the copies on other displays
     var mood: Status = .sleeping
     var shown: Status = .sleeping
     var shownSince = Date()          // when the displayed status last changed (drives the animation clock)
@@ -223,13 +222,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         try? FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
         item.button?.imagePosition = .imageLeft
         item.button?.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        item.button?.addSubview(mascot)
         let menu = NSMenu(); menu.delegate = self; item.menu = menu
         lastEventStamp = (try? String(contentsOf: eventFile, encoding: .utf8)) ?? ""
         refresh()
         registerHotKeys()
         setUpNotifications()
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.animate() }
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }
+        animate()
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refresh() }.tolerance = 0.1
     }
 
     func refresh() {
@@ -262,17 +262,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         // Attention: flash the button when a session newly needs you.
         announceNeeds()
         lastSeenStates = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.state) })
+
+        // Nobody sees the mascot while the display is off, so it stops moving until the display is back.
+        let displayOff = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        if displayOff != (frameTimer == nil) { setFrameRate(displayOff ? 0 : shown.fps) }
+    }
+
+    func setFrameRate(_ fps: Double) {
+        frameTimer?.invalidate()
+        frameTimer = nil
+        guard fps > 0 else { return }
+        frameTimer = Timer.scheduledTimer(withTimeInterval: 1 / fps, repeats: true) { [weak self] _ in self?.animate() }
+        frameTimer?.tolerance = 0.1 / fps
     }
 
     func animate() {
         let now = Date()
         if now >= previewUntil { preview = nil }
         let next = preview ?? mood
-        if next != shown { shown = next; shownSince = now }
-        guard let button = item.button else { return }
+        if next != shown {
+            if next.fps != shown.fps { setFrameRate(next.fps) }
+            shown = next; shownSince = now
+        }
+        guard let button = item.button, let cell = button.cell as? NSButtonCell else { return }
+        // Changing the button is the expensive part, so only touch it when something is different.
+        // An empty image keeps the mascot's place beside the text.
+        if mascotWidth != shown.width {
+            mascotWidth = shown.width
+            button.image = NSImage(size: NSSize(width: mascotWidth, height: 22), flipped: false) { _ in true }
+        }
+        let text = showText ? " " + statusText(for: shown) : ""
+        if button.title != text { button.title = text }
+        let slot = button.backingAlignedRect(cell.imageRect(forBounds: button.bounds), options: .alignAllEdgesNearest)
+        if mascot.frame != slot { mascot.frame = slot }
         let work = turnStart.map { now.timeIntervalSince($0) } ?? 0
-        button.image = frame(for: shown, t: now.timeIntervalSince(shownSince), workSecs: work)
-        button.title = showText ? " " + statusText(for: shown) : ""
+        mascot.show(shown.scene(t: now.timeIntervalSince(shownSince), workSecs: work))
+        // Other displays show a copy that only follows when the whole button is redrawn: 5 times a second is plenty.
+        if NSScreen.screens.count > 1, now.timeIntervalSince(lastCopy) >= 0.2 { lastCopy = now; button.needsDisplay = true }
     }
 
     func statusText(for m: Status) -> String {
