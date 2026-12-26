@@ -16,38 +16,16 @@ f="$dir/$sid"
 host="${__CFBundleIdentifier:-unknown}"
 [ -n "${ORCA_PANE_KEY-}${ORCA_AGENT_PANE-}" ] && host="orca:$host"
 host=$(printf '%s' "$host" | tr -cd 'A-Za-z0-9_.:-')
-rq="$HOME/.claude/clawdbar/requests"
-if [ "$state" = "end" ]; then rm -f "$f" "$rq/$sid.req" "$rq/$sid.answer"; exit 0; fi
+if [ "$state" = "end" ]; then rm -f "$f"; exit 0; fi
 
-# Permission request: let ClawdBar answer it (✓ Allow / ✕ Deny), else fall back to the terminal dialog.
+# Permission request: ClawdBar shows it and prints your answer (✓ Allow / ✕ Deny). If it prints nothing, Claude
+# Code goes on with its normal dialog.
 if [ "$state" = "ask" ]; then
   printf '%s %s %s %s %s\n' waiting "$(date +%s)" "${tool:--}" "${proj:--}" "$host" > "$f.tmp" && mv "$f.tmp" "$f"
-  pgrep -xq ClawdBar || exit 0
-  mkdir -p "$rq" 2>/dev/null
-  what=$(field tool_input.command); [ -z "$what" ] && what=$(field tool_input.file_path)
-  [ -z "$what" ] && what=$(field tool_input.url); [ -z "$what" ] && what=$(field tool_input.pattern)
-  [ -z "$what" ] && what=$(field tool_input.description)
-  what=$(printf '%s' "$what" | tr '\n\t' '  ' | cut -c1-160)
-  rm -f "$rq/$sid.answer"
-  printf '%s\n%s\n' "${tool:--}" "$what" > "$rq/$sid.req.tmp" && mv "$rq/$sid.req.tmp" "$rq/$sid.req"
-  i=0
-  while [ $i -lt 150 ]; do   # up to ~30s
-    if [ -f "$rq/$sid.answer" ]; then
-      ans=$(cat "$rq/$sid.answer"); rm -f "$rq/$sid.answer" "$rq/$sid.req"
-      case "$ans" in
-        allow) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' ;;
-        deny)  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The user denied this from ClawdBar.","interrupt":false}}}' ;;
-      esac
-      exit 0
-    fi
-    [ -f "$rq/$sid.req" ] || exit 0   # withdrawn: "Answer in terminal" or answered there
-    sleep 0.2; i=$((i + 1))
-  done
-  rm -f "$rq/$sid.req"
+  app="$HOME/Applications/ClawdBar.app/Contents/MacOS/ClawdBar"
+  [ -x "$app" ] && printf '%s' "$input" | "$app" --ask "$sid" 2>/dev/null
   exit 0
 fi
-# Any other event means the request (if any) is over.
-rm -f "$rq/$sid.req" 2>/dev/null
 # Bash milestones -> celebrate
 if [ "$tool" = "Bash" ] && [ "$(field hook_event_name)" = "PostToolUse" ]; then   # PostToolUse = it succeeded
   case "$(field tool_input.command)" in

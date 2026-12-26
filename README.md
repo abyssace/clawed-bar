@@ -37,14 +37,19 @@ cd clawed-bar
 
 This builds `~/Applications/ClawdBar.app`, adds hooks to `~/.claude/settings.json` (existing hooks are kept; a backup is saved as `settings.json.before-clawdbar`), sets it to open at login, and launches it.
 
+To update, `git pull` and run `./install.sh` again: the app and its hook have to match.
+
 ## How it works
 
-Claude Code [hooks](https://code.claude.com/docs/en/hooks) call `hooks/clawdbar-hook.sh`, which writes each session's state to `~/.claude/clawdbar/sessions/`. The app polls that folder and animates. For `PermissionRequest`, the hook writes a request file and waits (up to 30s) for the app to answer `allow` / `deny`, then returns the decision JSON to Claude Code.
+Claude Code [hooks](https://code.claude.com/docs/en/hooks) call `hooks/clawdbar-hook.sh`, which writes each session's state to `~/.claude/clawdbar/sessions/`. The app polls that folder and animates. For `PermissionRequest`, the hook runs `ClawdBar --ask`, which shows the prompt in the menu bar, waits up to 30s for your answer and returns the decision JSON to Claude Code.
+
+Only the menu bar app can answer a prompt: the hook and the app check each other's code signature, so another program can't approve something by writing a file or pretending to be ClawdBar. It can't protect you from a program that is already able to change your files: that one could replace ClawdBar, its hook or Claude Code's own settings.
 
 | File | Purpose |
 |---|---|
 | `Sources/main.swift` | The menu bar app |
 | `Sources/MascotView.swift` | Shows the mascot inside the menu bar button |
+| `Sources/Permissions.swift` | Carries permission prompts and answers between the hook and the app |
 | `hooks/clawdbar-hook.sh` | Hook script that records session state and relays permission answers |
 | `install-hooks.py` | Adds the hooks to `~/.claude/settings.json` (idempotent) |
 | `build.sh` / `install.sh` | Build the app / full install |

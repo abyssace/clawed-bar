@@ -141,31 +141,6 @@ struct Session {
 let baseDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/clawdbar")
 let sessionsDir = baseDir.appendingPathComponent("sessions")
 let eventFile = baseDir.appendingPathComponent("event")
-let requestsDir = baseDir.appendingPathComponent("requests")
-
-/// A pending permission prompt the hook is waiting on us to answer.
-struct PermissionAsk {
-    let sessionID: String
-    let tool: String
-    let what: String
-    let since: Date
-}
-
-func loadRequests() -> [PermissionAsk] {
-    let fm = FileManager.default
-    guard let names = try? fm.contentsOfDirectory(atPath: requestsDir.path) else { return [] }
-    var out: [PermissionAsk] = []
-    for name in names where name.hasSuffix(".req") {
-        let url = requestsDir.appendingPathComponent(name)
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-        let lines = text.components(separatedBy: "\n")
-        let since = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
-        if Date().timeIntervalSince(since) > 90 { try? fm.removeItem(at: url); continue }  // hook gave up long ago
-        out.append(PermissionAsk(sessionID: String(name.dropLast(4)),
-                                 tool: lines.first ?? "?", what: lines.count > 1 ? lines[1] : "", since: since))
-    }
-    return out.sorted { $0.since > $1.since }
-}
 
 func loadSessions() -> [Session] {
     let fm = FileManager.default
@@ -201,9 +176,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     var turnStart: Date?             // when Claude started working on the current prompt (coffee, tiredness)
     var celebration: Status = .done  // which celebration the last event asked for
     var sessions: [Session] = []
-    var requests: [PermissionAsk] = []
+    let desk = PermissionDesk()
+    var requests: [PermissionAsk] { desk.waiting }
+    var onShow: (id: String, since: Date)?  // the prompt the hotkeys answer
     var hotKeys: [EventHotKeyRef?] = []
-    var notified: Set<String> = []          // "sessionID|since" already announced
+    var notified: Set<String> = []          // prompt ids and "sessionID|since" already announced
     var notificationsOn: Bool {
         get { UserDefaults.standard.object(forKey: "notify") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "notify") }
@@ -220,6 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func applicationDidFinishLaunching(_ n: Notification) {
         try? FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
+        desk.changed = { [weak self] in self?.refresh() }
+        desk.open()
         item.button?.imagePosition = .imageLeft
         item.button?.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
         item.button?.addSubview(mascot)
@@ -234,8 +213,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func refresh() {
         sessions = loadSessions()
-        requests = loadRequests()
         let now = Date()
+
+        // A session that has moved on was answered in the terminal, so its prompt is over.
+        for ask in requests where sessions.first(where: { $0.id == ask.sessionID })?.state != "waiting" {
+            desk.answer(ask, with: "terminal")
+        }
+        if requests.first?.id != onShow?.id { onShow = requests.first.map { ($0.id, now) } }
 
         // git push / commit celebration
         if let ev = try? String(contentsOf: eventFile, encoding: .utf8), ev != lastEventStamp {
@@ -333,14 +317,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             q.isEnabled = false
             menu.addItem(q)
             if !ask.what.isEmpty {
-                let w = NSMenuItem(title: "    " + (ask.what.count > 70 ? String(ask.what.prefix(70)) + "…" : ask.what),
-                                   action: nil, keyEquivalent: "")
+                let w = NSMenuItem(title: "    " + shortened(ask.what, to: 70), action: nil, keyEquivalent: "")
                 w.isEnabled = false; w.toolTip = ask.what
                 menu.addItem(w)
             }
             for (title, answer) in [("✓ Allow", "allow"), ("✕ Deny", "deny"), ("Answer in terminal…", "terminal")] {
                 let i = NSMenuItem(title: "    " + title, action: #selector(answerRequest(_:)), keyEquivalent: "")
-                i.target = self; i.representedObject = [ask.sessionID, answer]
+                i.target = self; i.representedObject = [ask.id, answer]
                 menu.addItem(i)
             }
             menu.addItem(.separator())
@@ -409,41 +392,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    /// Post one notification each time a session starts needing you.
+    /// Post one notification for each prompt, and one when a session waits for you without a prompt.
     func announceNeeds() {
         var stillNeeded: Set<String> = []
         for s in sessions where s.state == "waiting" {
-            let key = "\(s.id)|\(Int(s.since.timeIntervalSince1970))"
-            stillNeeded.insert(key)
-            if notified.contains(key) { continue }
-            let ask = requests.first { $0.sessionID == s.id }
-            // The hook writes the request file right after the state; give it a moment.
-            if ask == nil && Date().timeIntervalSince(s.since) < 1.5 { continue }
-            notified.insert(key)
-            NSSound(named: "Tink")?.play()
-            guard notificationsOn else { continue }
-            let c = UNMutableNotificationContent()
-            c.title = "Claude needs you · \(s.project)"
-            c.subtitle = "[\(s.hostName)]"
-            if let ask {
-                c.body = "Allow \(shortTool(ask.tool))?" + (ask.what.isEmpty ? "" : "\n\(ask.what)")
-                c.categoryIdentifier = "ask"
-            } else {
-                c.body = "Claude is asking you a question."
-                c.categoryIdentifier = "plain"
+            let question = "\(s.id)|\(Int(s.since.timeIntervalSince1970))"
+            let asks = requests.filter { $0.sessionID == s.id }
+            stillNeeded.insert(question)
+            stillNeeded.formUnion(asks.map(\.id))
+            for ask in asks where !notified.contains(ask.id) { notify(ask.id, session: s, ask: ask) }
+            if !asks.isEmpty {
+                notified.insert(question)   // the prompt already said it
+            } else if !notified.contains(question), Date().timeIntervalSince(s.since) >= 1.5 {
+                // A prompt arrives right after its session's state, so it got a moment before we call this a question.
+                notify(question, session: s, ask: nil)
             }
-            c.userInfo = ["session": s.id]
-            c.sound = nil   // we already played Tink
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id, content: c, trigger: nil))
         }
-        // Clear banners for requests that were answered (here, in the terminal, or by hotkey).
+        // Clear banners for whatever was answered (here, in the terminal, or by hotkey).
         let gone = notified.subtracting(stillNeeded)
         if !gone.isEmpty {
-            let ids = gone.compactMap { $0.split(separator: "|").first.map(String.init) }
-            let activeIDs = Set(stillNeeded.compactMap { $0.split(separator: "|").first.map(String.init) })
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids.filter { !activeIDs.contains($0) })
-            notified = notified.intersection(stillNeeded)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone))
+            notified.subtract(gone)
         }
+    }
+
+    func notify(_ id: String, session s: Session, ask: PermissionAsk?) {
+        notified.insert(id)
+        NSSound(named: "Tink")?.play()
+        guard notificationsOn else { return }
+        let c = UNMutableNotificationContent()
+        c.title = "Claude needs you · \(s.project)"
+        c.subtitle = "[\(s.hostName)]"
+        if let ask {
+            c.body = "Allow \(shortTool(ask.tool))?" + (ask.what.isEmpty ? "" : "\n\(shortened(ask.what, to: 160))")
+            c.categoryIdentifier = "ask"
+        } else {
+            c.body = "Claude is asking you a question."
+            c.categoryIdentifier = "plain"
+        }
+        c.userInfo = ["session": s.id, "ask": ask?.id ?? ""]
+        c.sound = nil   // we already played Tink
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -453,10 +442,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
-        let sid = response.notification.request.content.userInfo["session"] as? String ?? ""
+        let info = response.notification.request.content.userInfo
+        let sid = info["session"] as? String ?? "", ask = info["ask"] as? String ?? ""
         DispatchQueue.main.async {
             switch response.actionIdentifier {
-            case "allow", "deny": self.answer(sessionID: sid, with: response.actionIdentifier)
+            case "allow", "deny": self.answer(ask, with: response.actionIdentifier)
             default:  // clicked the banner itself: jump to that session's app
                 if let s = self.sessions.first(where: { $0.id == sid }),
                    let app = NSRunningApplication.runningApplications(withBundleIdentifier: s.bundleID).first {
@@ -493,27 +483,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc func answerRequest(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
-        answer(sessionID: pair[0], with: pair[1])
+        answer(pair[0], with: pair[1])
     }
 
-    /// "allow" / "deny" are handed to the waiting hook; "terminal" withdraws the request
-    /// so Claude Code shows its normal dialog, and brings that session's app forward.
-    func answer(sessionID: String, with answer: String) {
-        let req = requestsDir.appendingPathComponent(sessionID + ".req")
-        guard FileManager.default.fileExists(atPath: req.path) else { refresh(); return }
+    /// "allow" / "deny" go to the hook that asked; "terminal" leaves the prompt to Claude Code's normal dialog
+    /// and brings that session's app forward.
+    func answer(_ id: String, with answer: String) {
+        guard let ask = requests.first(where: { $0.id == id }) else { refresh(); return }
+        let session = sessions.first { $0.id == ask.sessionID }
         if answer == "terminal" {
-            try? FileManager.default.removeItem(at: req)
-            if let s = sessions.first(where: { $0.id == sessionID }),
-               let app = NSRunningApplication.runningApplications(withBundleIdentifier: s.bundleID).first {
+            if let session, let app = NSRunningApplication.runningApplications(withBundleIdentifier: session.bundleID).first {
                 app.activate()
             }
-        } else {
-            let tmp = requestsDir.appendingPathComponent(sessionID + ".answer.tmp")
-            try? answer.write(to: tmp, atomically: true, encoding: .utf8)
-            _ = try? FileManager.default.replaceItemAt(requestsDir.appendingPathComponent(sessionID + ".answer"),
-                                                     withItemAt: tmp)
-            if answer == "allow" { preview = .done; previewUntil = Date().addingTimeInterval(1.5) }
+        } else if let session, requests.filter({ $0.sessionID == session.id }).count == 1 {
+            // Back to work until the session's next event. Written before answering, so it can't land after that event.
+            let state = answer == "allow" ? "working" : "thinking"
+            let line = "\(state) \(Int(Date().timeIntervalSince1970)) \(session.tool) \(session.project) \(session.host)\n"
+            try? line.write(to: sessionsDir.appendingPathComponent(session.id), atomically: true, encoding: .utf8)
         }
+        desk.answer(ask, with: answer)
+        if answer == "allow" { preview = .done; previewUntil = Date().addingTimeInterval(1.5) }
         refresh()
     }
 
@@ -538,9 +527,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func hotKey(_ id: UInt32) {
-        refresh()
-        guard let ask = requests.first else { NSSound.beep(); return }
-        answer(sessionID: ask.sessionID, with: id == 1 ? "allow" : "deny")
+        // A prompt that popped up just now is not the one you were answering.
+        guard let onShow, Date().timeIntervalSince(onShow.since) > 0.7 else { NSSound.beep(); return }
+        answer(onShow.id, with: id == 1 ? "allow" : "deny")
     }
 
     @objc func toggleText() { showText.toggle() }
@@ -557,6 +546,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         refresh()
     }
+}
+
+// Started by the hook to ask for a permission, not as the menu bar app.
+if CommandLine.arguments.dropFirst().first == "--ask" {
+    askFromHook(sessionID: CommandLine.arguments.dropFirst(2).first ?? "default")
 }
 
 let app = NSApplication.shared

@@ -18,7 +18,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 PLIST
-codesign -s - --force "$APP" >/dev/null 2>&1 || true
+# Permission answers rely on this signature; "runtime" keeps other programs from loading code into the app.
+codesign -s - --force --options runtime "$APP" >/dev/null 2>&1 || { echo "Could not sign $APP"; exit 1; }
 mkdir -p ~/Applications
 rm -rf ~/Applications/ClawdBar.app && cp -R "$APP" ~/Applications/
 echo "Built ~/Applications/ClawdBar.app"

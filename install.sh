@@ -3,10 +3,11 @@
 set -e
 cd "$(dirname "$0")"
 ./build.sh
-mkdir -p "$HOME/.claude/clawdbar/sessions" "$HOME/.claude/clawdbar/requests"
+mkdir -p "$HOME/.claude/clawdbar/sessions"
 cp hooks/clawdbar-hook.sh "$HOME/.claude/clawdbar/clawdbar-hook.sh"
 chmod +x "$HOME/.claude/clawdbar/clawdbar-hook.sh"
-[ -f "$HOME/.claude/settings.json" ] && cp "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.before-clawdbar"
+# Keep the first backup: when updating, settings.json already has ClawdBar's hooks.
+[ -f "$HOME/.claude/settings.json" ] && [ ! -f "$HOME/.claude/settings.json.before-clawdbar" ] && cp "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.before-clawdbar"
 [ -f "$HOME/.claude/settings.json" ] || echo '{}' > "$HOME/.claude/settings.json"
 python3 install-hooks.py
 mkdir -p "$HOME/Library/LaunchAgents"
