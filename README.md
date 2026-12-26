@@ -41,7 +41,7 @@ To update, `git pull` and run `./install.sh` again: the app and its hook have to
 
 ## How it works
 
-Claude Code [hooks](https://code.claude.com/docs/en/hooks) call `hooks/clawdbar-hook.sh`, which writes each session's state to `~/.claude/clawdbar/sessions/`. The app polls that folder and animates. For `PermissionRequest`, the hook runs `ClawdBar --ask`, which shows the prompt in the menu bar, waits up to 30s for your answer and returns the decision JSON to Claude Code.
+Claude Code [hooks](https://code.claude.com/docs/en/hooks) call `hooks/clawdbar-hook.sh`, which writes each session's state to `~/.claude/clawdbar/sessions/`. The app polls that folder and animates. For `PermissionRequest`, the hook runs `ClawdBar --ask`, which shows the prompt in the menu bar, waits up to 30s for your answer and returns the decision JSON to Claude Code. Claude's questions and plans take more than a yes or no, so ClawdBar only tells you about them and you answer in the terminal.
 
 Only the menu bar app can answer a prompt: the hook and the app check each other's code signature, so another program can't approve something by writing a file or pretending to be ClawdBar. It can't protect you from a program that is already able to change your files: that one could replace ClawdBar, its hook or Claude Code's own settings.
 

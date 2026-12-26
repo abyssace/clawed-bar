@@ -113,10 +113,13 @@ func askFromHook(sessionID: String) -> Never {
     signal(SIGPIPE, SIG_IGN)
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let hook = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else { exit(0) }
+    let tool = hook["tool_name"] as? String ?? "?"
+    // Questions and plans take more than a yes or no, so they are answered in Claude Code's own dialog.
+    if ["AskUserQuestion", "ExitPlanMode"].contains(tool) { exit(0) }
     let details = hook["tool_input"] as? [String: Any] ?? [:]
     let what = ["command", "file_path", "url", "pattern", "description"].lazy
         .compactMap { details[$0] as? String }.first { !$0.isEmpty } ?? ""
-    let ask = PermissionAsk(id: UUID().uuidString, sessionID: sessionID, tool: hook["tool_name"] as? String ?? "?",
+    let ask = PermissionAsk(id: UUID().uuidString, sessionID: sessionID, tool: tool,
                             what: shortened(what.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 4000))
 
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
